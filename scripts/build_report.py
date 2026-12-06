@@ -2,13 +2,17 @@ import csv
 import datetime
 import json
 import os
+import re
 import sys
+
+from bs4 import BeautifulSoup
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sentiment_arc as sa
 
 BASE_DIR = os.path.join(os.path.dirname(__file__), "..")
 OUTPUT_DIR = os.path.join(BASE_DIR, "outputs")
+TOPIC_REPORT = os.path.join(BASE_DIR, "topic_model_report.html")
 
 
 def gather_corpus():
@@ -42,6 +46,60 @@ def build_yearly(passages):
         s.append(p["score"])
     return [{"year": y, "mean": sum(v) / len(v), "count": len(v)}
             for y, v in sorted(yearly.items())]
+
+
+def extract_topics():
+    soup = BeautifulSoup(open(TOPIC_REPORT, encoding="utf-8").read(),
+                         "html.parser")
+    periods = []
+    for section in soup.select("section.folder"):
+        folder = section.h2.contents[0].strip()
+        tagline = section.select_one(".tagline").get_text(strip=True)
+        models = {}
+        for panel in section.select(".panel"):
+            k = 20 if panel.get("id", "").endswith("b") else 10
+            meta = {}
+            for span in panel.select(".meta span"):
+                b = span.find("b")
+                if b:
+                    meta[span.get_text(strip=True).split(b.text)[0].strip()] \
+                        = b.get_text(strip=True)
+            topics = []
+            for card in panel.select(".grid > .card"):
+                npmi = float(card.select_one(".coh").get_text()
+                             .replace("NPMI", "").strip())
+                words = []
+                for chip in card.select(".char-chip"):
+                    words.append({
+                        "w": chip.b.get_text(strip=True),
+                        "pct": chip.i.get_text(strip=True),
+                        "bar": re.search(
+                            r"width:([\d.]+)%", chip.select_one(".chipbar")
+                            .get("style")).group(1),
+                    })
+                reps = []
+                for li in card.select(".reps li"):
+                    meta_txt = li.select_one(".doc-meta").get_text(" ",
+                                                                    strip=True)
+                    theta = re.search(r"θ=([\d.]+)%", meta_txt)
+                    reps.append({
+                        "title": li.select_one(".doc-title")
+                                   .get_text(strip=True),
+                        "meta": meta_txt,
+                        "theta": float(theta.group(1)) if theta else 0.0,
+                        "preview": li.select_one(".doc-preview")
+                                     .get_text(strip=True),
+                    })
+                topics.append({
+                    "id": int(re.search(r"\d+", card.h3.get_text()).group()),
+                    "npmi": npmi,
+                    "words": words,
+                    "reps": reps,
+                })
+            models[str(k)] = {"meta": meta, "topics": topics}
+        periods.append({"folder": folder, "tagline": tagline,
+                        "models": models})
+    return periods
 
 
 def html_escape(s):
@@ -114,6 +172,26 @@ tr:hover td{background:#f2f6fb}
 td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 .bar{height:8px;border-radius:4px;display:inline-block;vertical-align:middle}
 .zpos{background:#e0f2ef;color:#17756a}.zneg{background:#f9e3e7;color:#a4283a}
+.grid2x{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:14px;margin-bottom:18px}
+.tcard{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;cursor:pointer;transition:box-shadow .15s}
+.tcard:hover{box-shadow:0 3px 12px rgba(30,50,80,.10)}
+.tcard.open{border-color:var(--accent)}
+.tcard .hd{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+.tcard .hd h3{font-size:15px;margin:0}
+.cohb{font-size:11px;font-weight:700;border-radius:999px;padding:2px 10px}
+.cohb.hi{background:#e0f2ef;color:#17756a}.cohb.mid{background:#eef2f7;color:#66788a}.cohb.lo{background:#f9e3e7;color:#a4283a}
+.tword{display:flex;align-items:center;gap:8px;font-size:13px;padding:2px 0}
+.tword b{min-width:5.5em}
+.tword i{font-style:normal;color:var(--muted);font-size:11px;width:2.6em;text-align:right}
+.tword .chipbar{height:6px;border-radius:3px;background:var(--accent);opacity:.55;flex:1;max-width:120px}
+.tcard .reps{display:none;margin-top:10px;border-top:1px dashed var(--line);padding-top:8px}
+.tcard.open .reps{display:block}
+.tcard .reps .doc-title{font-weight:600;font-size:13px;display:block}
+.tcard .reps .doc-meta{color:var(--muted);font-size:11px;display:block;margin:2px 0}
+.tcard .reps .doc-preview{color:#44566b;font-size:12px;line-height:1.7;display:block;margin-bottom:8px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{border:0;background:#eef2f7;padding:6px 14px;cursor:pointer;font-size:13px}
+.seg button.on{background:var(--accent);color:#fff}
 .scroll{max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:8px}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:18px}
 @media(max-width:900px){.grid2{grid-template-columns:1fr}}
@@ -144,6 +222,7 @@ footer{color:var(--muted);font-size:12px;padding:0 32px 30px;max-width:1200px;ma
   <button data-tab="arc">Sentiment arc (whole corpus)</button>
   <button data-tab="periods">By period</button>
   <button data-tab="model">Classifier</button>
+  <button data-tab="topics">Topic models</button>
   <button data-tab="explorer">Passage explorer</button>
 </nav>
 <main>
@@ -200,6 +279,25 @@ footer{color:var(--muted);font-size:12px;padding:0 32px 30px;max-width:1200px;ma
     <div class="controls"><input id="wSearch" placeholder="search word…"></div>
     <div class="scroll"><table id="wCommon"></table></div>
     <div class="note" id="wCount"></div></div>
+</section>
+
+<section id="tab-topics">
+  <div class="card">
+    <h2>LDA topic models <small>qhchina LDAGibbsSampler · jieba words ·
+      punctuation + qhchina stopwords removed · top 10 words &amp; 2
+      representative docs per topic</small></h2>
+    <div class="controls">
+      <div id="tPeriods"></div>
+      <div id="tK"></div>
+    </div>
+    <div class="chips" id="tStats" style="margin:6px 0 4px"></div>
+    <div class="note" id="tTagline"></div>
+  </div>
+  <div class="grid2x" id="topicGrid"></div>
+  <div class="card"><h2>Topic mix per period <small>mean NPMI of each topic
+    (10-topic models)</small></h2>
+    <div class="chartwrap" id="topicNpmi"></div>
+  </div>
 </section>
 
 <section id="tab-explorer">
@@ -602,6 +700,54 @@ barChart($("yearly"), DATA.yearly, y => {
   initExplorer(y);
 });
 arcChart($("arcFull"), P, $("arcFullDetail"), "passage");
+
+const TOPICS = DATA.topics;
+let tFolder = 0, tK = "10";
+function npmiClass(v){ return v >= 0.1 ? "hi" : (v >= 0 ? "mid" : "lo"); }
+function renderTopics(){
+  const per = TOPICS[tFolder], m = per.models[tK];
+  $("tPeriods").innerHTML = `<div class="seg">` + TOPICS.map((t, i) =>
+    `<button class="${i === tFolder ? 'on' : ''}" data-i="${i}">${t.folder.replace('Corpora ', '')}</button>`).join("") + `</div>`;
+  $("tK").innerHTML = `<div class="seg">` + ["10", "20"].map(k =>
+    `<button class="${k === tK ? 'on' : ''}" data-k="${k}">${k} topics</button>`).join("") + `</div>`;
+  $("tTagline").textContent = per.tagline;
+  const mm = m.meta;
+  const statPairs = Object.entries(mm);
+  $("tStats").innerHTML = statPairs.map(([k, v]) =>
+    `<div class="chip" style="background:#eef2f7;border-color:var(--line);color:var(--ink)"><b>${v}</b> ${k}</div>`).join("");
+  $("topicGrid").innerHTML = m.topics.map(t => `
+    <div class="tcard" data-t="${t.id}">
+      <div class="hd"><h3>Topic ${t.id}</h3>
+        <span class="cohb ${npmiClass(t.npmi)}" title="NPMI coherence">NPMI ${t.npmi >= 0 ? '+' : ''}${t.npmi.toFixed(3)}</span></div>
+      ${t.words.map(w => `<div class="tword"><b class="wlink" data-w="${esc(w.w)}">${esc(w.w)}</b>
+        <span class="chipbar" style="width:${w.bar}%"></span><i>${w.pct}</i></div>`).join("")}
+      <div class="reps">${t.reps.map(r => `
+        <span class="doc-title">${esc(r.title)}</span>
+        <span class="doc-meta">${esc(r.meta)} · θ in this topic = ${r.theta}%</span>
+        <span class="doc-preview">${esc(r.preview)}</span>`).join("")}</div>
+    </div>`).join("");
+  $("topicGrid").querySelectorAll(".tcard").forEach(c => {
+    c.addEventListener("click", e => {
+      if (e.target.dataset.w){
+        document.querySelector('[data-tab="explorer"]').click();
+        $("q").value = e.target.dataset.w;
+        initExplorer();
+        return;
+      }
+      c.classList.toggle("open");
+    });
+  });
+  $("tPeriods").querySelectorAll("button").forEach(b =>
+    b.addEventListener("click", () => { tFolder = +b.dataset.i; renderTopics(); }));
+  $("tK").querySelectorAll("button").forEach(b =>
+    b.addEventListener("click", () => { tK = b.dataset.k; renderTopics(); }));
+  const rows = [];
+  TOPICS.forEach((t, i) => t.models["10"].topics.forEach(tp =>
+    rows.push({year: `P${i + 1}·T${tp.id}`, mean: tp.npmi, count: 0})));
+  barChart($("topicNpmi"), rows, null);
+}
+renderTopics();
+
 PERIODS.forEach((pd, i) => {
   const sub = P.filter(p => p.folder === pd.folder)
     .map((p, j) => ({...p, n: j + 1}));
@@ -631,6 +777,7 @@ def main():
         ],
         "yearly": build_yearly(passages),
         "metrics": metrics,
+        "topics": extract_topics(),
     }
 
     html = TEMPLATE
