@@ -12,7 +12,7 @@ import sentiment_arc as sa
 
 BASE_DIR = os.path.join(os.path.dirname(__file__), "..")
 OUTPUT_DIR = os.path.join(BASE_DIR, "outputs")
-TOPIC_REPORT = os.path.join(BASE_DIR, "topic_model_report.html")
+TOPIC_REPORT = os.path.join(OUTPUT_DIR, "topic_model_report.html")
 
 
 def gather_corpus():
@@ -201,6 +201,15 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 .legend{display:flex;gap:16px;font-size:12px;color:var(--muted);margin-top:6px}
 .legend span{display:inline-flex;align-items:center;gap:6px}
 .sw{width:18px;height:4px;border-radius:2px;display:inline-block}
+.pcards{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
+.pcard{border:1px solid var(--line);border-radius:10px;padding:12px;cursor:pointer;background:#fcfdfe}
+.pcard:hover{box-shadow:0 2px 10px rgba(30,50,80,.10)}
+.pcard .hd{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
+.pmeta{font-size:12px;color:var(--muted);margin:5px 0}
+.prow{display:flex;gap:8px;align-items:baseline;padding:6px 4px;border-bottom:1px dotted var(--line);
+cursor:pointer;font-size:13px;border-radius:6px}
+.prow:hover{background:#f2f6fb}
+.prow .t{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 footer{color:var(--muted);font-size:12px;padding:0 32px 30px;max-width:1200px;margin:0 auto}
 </style>
 </head>
@@ -231,8 +240,13 @@ footer{color:var(--muted);font-size:12px;padding:0 32px 30px;max-width:1200px;ma
     <small>click a bar to open that year in the explorer</small></h2>
     <div class="chartwrap" id="yearly"></div>
   </div>
-  <div class="card"><h2>Periods</h2>
+  <div class="card"><h2>Periods
+    <small>click a period to open its full arc in the By-period tab</small></h2>
     <div id="ovPeriods"></div>
+  </div>
+  <div class="card"><h2>Extremes <small>3 highest &amp; 3 lowest scoring
+    passages of the whole corpus — click one to read it in the explorer</small></h2>
+    <div id="ovExtremes"></div>
   </div>
 </section>
 
@@ -317,7 +331,8 @@ footer{color:var(--muted);font-size:12px;padding:0 32px 30px;max-width:1200px;ma
   </div>
 </section>
 </main>
-<footer>Built __GENERATED__ · data: outputs/sentiment_arc.csv, outputs/eval_metrics.json ·
+<footer>Built __GENERATED__ · data: outputs/sentiment_arc.csv, outputs/eval_metrics.json,
+outputs/topic_model_report.html (word-level LDA incl. Corpora 1918) ·
 model: outputs/sentiment_model.joblib (scikit-learn LogisticRegression on TF-IDF of jieba tokens)</footer>
 <div class="tooltip" id="tip"></div>
 
@@ -579,7 +594,7 @@ const PERIODS = [
 
 function initExplorer(prefillYear){
   const sel = document.getElementById("fYear");
-  if (!sel.options.length){
+  if (sel.options.length < 2){
     const years = [...new Set(P.map(p => p.year))].sort();
     for (const y of years) sel.add(new Option(y, y));
     const psel = document.getElementById("fPeriod");
@@ -593,7 +608,7 @@ function initExplorer(prefillYear){
       {t: "score", k: "score", num: true, fmt: r => `<span class="scorechip" style="color:${r.score>=0?'var(--pos)':'var(--neg)'}">${fmt(r.score)}</span>`},
       {t: "text", k: "text", fmt: r => `<span class="snippet">${esc(snip(r.text, 110))}</span>`},
     ];
-    wordTable(tbl, P, cols, {
+    tbl._state = wordTable(tbl, P, cols, {
       search: document.getElementById("q"),
       searchKey: "text",
       note: n => document.getElementById("exCount").textContent = `${n} passages shown`,
@@ -701,6 +716,47 @@ barChart($("yearly"), DATA.yearly, y => {
 });
 arcChart($("arcFull"), P, $("arcFullDetail"), "passage");
 
+/* ---- overview: period cards + corpus extremes (1918 addition) ---- */
+const ptitle = d => d.text.split("\\n")[0].trim() || "(untitled)";
+const foldersAll = ["Corpora 07-18", "Corpora 19-27", "Corpora 28-36"];
+$("ovPeriods").innerHTML = `<div class="pcards">` + foldersAll.map(f => {
+  const sub = P.filter(p => p.folder === f);
+  const mean = sub.reduce((a, p) => a + p.score, 0) / sub.length;
+  const best = sub.reduce((a, p) => p.score > a.score ? p : a);
+  const worst = sub.reduce((a, p) => p.score < a.score ? p : a);
+  return `<div class="pcard" data-f="${esc(f)}">
+    <div class="hd"><b>${esc(f)}</b>
+      <span class="badge ${scoreClass(mean)}">${fmt(mean)} avg</span></div>
+    <div class="pmeta">${sub.length} passages · ${sub[0].year}–${sub[sub.length - 1].year}</div>
+    <div class="pmeta">↑ ${esc(snip(ptitle(best), 42))}
+      <b class="scorechip" style="color:var(--pos)">${fmt(best.score)}</b></div>
+    <div class="pmeta">↓ ${esc(snip(ptitle(worst), 42))}
+      <b class="scorechip" style="color:var(--neg)">${fmt(worst.score)}</b></div>
+  </div>`;
+}).join("") + `</div>`;
+document.querySelectorAll("#ovPeriods .pcard").forEach(c =>
+  c.addEventListener("click", () => {
+    document.querySelector('[data-tab="periods"]').click();
+    document.getElementById("tab-periods").scrollIntoView({behavior: "smooth"});
+  }));
+
+const exSorted = P.slice().sort((a, b) => b.score - a.score);
+const exRow = d => `<div class="prow" data-q="${esc(d.text.trimStart().slice(0, 12))}">
+  <span class="badge ${scoreClass(d.score)}">${fmt(d.score)}</span>
+  <span class="t">${esc(snip(ptitle(d), 54))}</span>
+  <span style="color:var(--muted);font-size:11px">${d.year}</span></div>`;
+$("ovExtremes").innerHTML = `<div class="grid2">
+  <div><h3 style="font-size:14px;margin:0 0 6px;color:var(--pos)">Highest 3</h3>
+    ${exSorted.slice(0, 3).map(exRow).join("")}</div>
+  <div><h3 style="font-size:14px;margin:0 0 6px;color:var(--neg)">Lowest 3</h3>
+    ${exSorted.slice(-3).reverse().map(exRow).join("")}</div></div>`;
+document.querySelectorAll("#ovExtremes .prow").forEach(r =>
+  r.addEventListener("click", () => {
+    document.querySelector('[data-tab="explorer"]').click();
+    $("q").value = r.dataset.q;
+    initExplorer();
+  }));
+
 const TOPICS = DATA.topics;
 let tFolder = 0, tK = "10";
 function npmiClass(v){ return v >= 0.1 ? "hi" : (v >= 0 ? "mid" : "lo"); }
@@ -791,7 +847,7 @@ def main():
     html = html.replace("__GENERATED__",
                         datetime.date.today().isoformat())
 
-    out_path = os.path.join(OUTPUT_DIR, "analysis.html")
+    out_path = os.path.join(BASE_DIR, "index.html")
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(html)
     print(f"Saved: {out_path}  ({os.path.getsize(out_path)/1e6:.1f} MB, "
